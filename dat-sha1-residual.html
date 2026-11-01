@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>DAT SHA-1 Residual Tool</title>
+<style>
+:root{--bg:#fff;--fg:#1a1a1a;--mut:#666;--bd:#d0d0d0;--ac:#1f5fbf;--er:#b00020;--bg2:#f4f4f4;color-scheme:light dark;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root{--bg:#16181c;--fg:#e8e8e8;--mut:#9a9a9a;--bd:#3a3d44;--ac:#6ea8ff;--er:#ff6b81;--bg2:#20232a}}
+body{margin:0;padding:16px;background:var(--bg);color:var(--fg);font:14px/1.6 system-ui,-apple-system,"Hiragino Sans","Yu Gothic",sans-serif}
+h1{font-size:18px;margin:0 0 12px}
+fieldset{border:1px solid var(--bd);border-radius:6px;margin:0 0 12px;padding:10px 12px}
+legend{color:var(--mut);padding:0 4px}
+label{display:block;margin:6px 0}
+button{background:var(--ac);color:#fff;border:0;border-radius:6px;padding:8px 16px;font:inherit;cursor:pointer}
+button:disabled{opacity:.4;cursor:default}
+#err{color:var(--er);white-space:pre-wrap;margin:8px 0}
+#sum{display:flex;flex-wrap:wrap;gap:6px 18px;margin:10px 0}
+#sum span{color:var(--mut)}#sum b{color:var(--fg)}
+.w{overflow-x:auto;border:1px solid var(--bd);border-radius:6px}
+table{border-collapse:collapse;width:100%;font-size:12px}
+th,td{border-bottom:1px solid var(--bd);padding:6px 8px;text-align:left;vertical-align:top}
+th{background:var(--bg2);position:sticky;top:0}
+td small{display:block;color:var(--mut);word-break:break-all}
+</style>
+</head>
+<body>
+<h1>DAT SHA-1 Residual Tool</h1>
+<fieldset><legend>Input</legend>
+<label>DAT file (one)<br><input type="file" id="dat" accept=".dat,.xml"></label>
+<label>JSONL files (select multiple; identified by filename; unselected files are treated as empty)<br><input type="file" id="jsonl" accept=".jsonl" multiple></label>
+<button id="run">Match</button>
+</fieldset>
+<div id="err" role="alert"></div>
+<div id="sum"></div>
+<fieldset><legend>Output</legend>
+<button id="dl" disabled>Download residual DAT</button>
+<button id="tsv" disabled>Export list as TSV</button>
+</fieldset>
+<div class="w" id="list" hidden></div>
+<script>
+"use strict";
+const $=s=>document.querySelector(s);
+const SHA=/^[0-9a-f]{40}$/;
+const NAMES=["games","roms","game_roms","processed_sha1","game_countries","game_languages"];
+const PK={games:o=>o.id,roms:o=>o.id,game_roms:o=>o.game_id+","+o.rom_id,processed_sha1:o=>o.sha1,game_countries:o=>o.game_id+","+o.code,game_languages:o=>o.game_id+","+o.code};
+class E extends Error{}
+const key=v=>{if(typeof v!=="string")return null;const k=v.trim().toLowerCase();return SHA.test(k)?k:null};
+const esc=v=>String(v??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+let outText="",outName="";
+
+async function readJsonl(f,n){
+  if(!f)return [];
+  const rows=[];
+  (await f.text()).split(/\r?\n/).forEach((l,i)=>{
+    if(!l.trim())return;
+    let o;
+    try{o=JSON.parse(l)}catch(e){throw new E(n+".jsonl, line "+(i+1)+": invalid JSON")}
+    if(o===null||typeof o!=="object"||Array.isArray(o))throw new E(n+".jsonl, line "+(i+1)+": expected a JSON object");
+    rows.push(o);
+  });
+  return rows;
+}
+const group=rows=>{const m=new Map();for(const o of rows){if(!m.has(o.game_id))m.set(o.game_id,[]);m.get(o.game_id).push(o)}return m};
+
+async function run(){
+  $("#err").textContent="";$("#sum").textContent="";$("#list").hidden=true;$("#dl").disabled=true;$("#tsv").disabled=true;
+  try{
+    const df=$("#dat").files[0];
+    if(!df)throw new E("No DAT file selected");
+    // Parse the DAT XML.
+    const doc=new DOMParser().parseFromString(await df.text(),"application/xml");
+    if(doc.getElementsByTagName("parsererror").length)throw new E("Failed to parse DAT XML");
+    const entries=Array.from(doc.getElementsByTagName("rom"));
+    // Load the selected JSONL files.
+    const fm={};
+    for(const f of $("#jsonl").files){const n=f.name.replace(/\.jsonl$/i,"");if(NAMES.includes(n))fm[n]=f}
+    const J={};
+    for(const n of NAMES)J[n]=await readJsonl(fm[n],n);
+    // Validate data consistency.
+    for(const n of NAMES){const s=new Set();for(const o of J[n]){const k=PK[n](o);if(s.has(k))throw new E(n+".jsonl: duplicate primary key ("+k+")");s.add(k)}}
+    const games=new Map(J.games.map(o=>[o.id,o])),roms=new Map(J.roms.map(o=>[o.id,o]));
+    for(const n of["game_roms","game_countries","game_languages"])for(const o of J[n])if(!games.has(o.game_id))throw new E(n+".jsonl: game_id not found in games ("+o.game_id+")");
+    for(const o of J.game_roms)if(!roms.has(o.rom_id))throw new E("game_roms.jsonl: rom_id not found in roms ("+o.rom_id+")");
+    for(const o of J.games)if(typeof o.score!=="number"||!isFinite(o.score))throw new E("games.jsonl: score is not a number (id "+o.id+")");
+    // Build indexes.
+    const processed=new Map();
+    for(const o of J.processed_sha1){const k=key(o.sha1);if(k)processed.set(k,o.status)}
+    const rg=new Map();
+    for(const o of J.game_roms){if(!rg.has(o.rom_id))rg.set(o.rom_id,new Set());rg.get(o.rom_id).add(o.game_id)}
+    const s2r=new Map();
+    for(const o of J.roms){const k=key(o.sha1);if(k){if(!s2r.has(k))s2r.set(k,new Set());s2r.get(k).add(o.id)}}
+    const ctr=group(J.game_countries),lng=group(J.game_languages);
+    // Match ROM entries and select the best game-ROM pair for each hit.
+    let hit=0,none=0;const items=[];
+    for(const e of entries){
+      const k=key(e.getAttribute("sha1"));
+      if(!(k&&processed.get(k)==="hit"))continue;
+      hit++;
+      const c=[];
+      for(const r of s2r.get(k)||[])for(const g of rg.get(r)||[])c.push([g,r]);
+      if(!c.length){none++;continue}
+      c.sort((a,b)=>games.get(b[0]).score-games.get(a[0]).score||a[0]-b[0]||a[1]-b[1]);
+      items.push({e,k,g:games.get(c[0][0]),r:roms.get(c[0][1])});
+    }
+    // Remove DAT games whose ROM entries are all represented in the list.
+    const listed=new Set(items.map(i=>i.k));
+    const out=doc.cloneNode(true);let rm=0;
+    const gl=Array.from(out.getElementsByTagName("game")),dtotal=gl.length;
+    for(const g of gl){
+      const rs=Array.from(g.children).filter(c=>c.tagName==="rom");
+      if(rs.length&&rs.every(r=>listed.has(key(r.getAttribute("sha1"))))){
+        const p=g.parentNode,prev=g.previousSibling;
+        if(prev&&prev.nodeType===3&&!prev.nodeValue.trim())p.removeChild(prev);
+        p.removeChild(g);rm++;
+      }
+    }
+    outText='<?xml version="1.0" encoding="UTF-8"?>\n'+new XMLSerializer().serializeToString(out).replace(/^<\?xml[^>]*\?>\s*/,"");
+    outName="residual_"+df.name;
+    // Update the display in one DOM pass.
+    const cn=a=>(a||[]).map(x=>esc(x.code)+" "+esc(x.name)).join("; ");
+    const rows=items.map((i,n)=>{
+      const ge=i.e.parentNode,at=x=>i.e.getAttribute(x);
+      const de=ge&&ge.tagName==="game"?Array.from(ge.children).find(c=>c.tagName==="description"):null;
+      return "<tr>"+
+        "<td>"+(n+1)+"</td>"+
+        "<td>"+esc(ge&&ge.getAttribute("name"))+"</td>"+
+        "<td>"+esc(i.g.year)+"</td>"+
+        "<td>"+esc(i.g.publisher)+"</td>"+
+        "<td>"+esc(i.g.score)+"</td>"+
+        "<td>"+cn(ctr.get(i.g.id))+"</td>"+
+        "<td>"+cn(lng.get(i.g.id))+"</td>"+
+        "<td>"+(de?esc(de.textContent):"")+"</td>"+
+        "<td>"+esc(at("name"))+"</td>"+
+        "<td>"+esc(at("status"))+"</td>"+
+      "</tr>";
+    }).join("");
+    $("#sum").innerHTML=[["ROM entries",entries.length],["Hits",hit],["Non-hits",entries.length-hit],["No pair",none],["Listed",items.length],["DAT entries",dtotal],["DAT entries in output",dtotal-rm]].map(a=>"<span>"+a[0]+" <b>"+a[1]+"</b></span>").join("");
+    $("#list").innerHTML="<table><thead><tr><th>#</th><th>DAT game</th><th>Year</th><th>Publisher</th><th>Score</th><th>Countries</th><th>Languages</th><th>Description</th><th>DAT ROM name</th><th>Status</th></tr></thead><tbody>"+rows+"</tbody></table>";
+    $("#list").hidden=false;$("#dl").disabled=false;$("#tsv").disabled=false;
+  }catch(e){
+    $("#err").textContent=(e instanceof E?"Error: ":"Unexpected error: ")+e.message;
+  }
+}
+$("#run").onclick=run;
+function downloadBlob(text,name,type){
+  const a=document.createElement("a");
+  a.href=URL.createObjectURL(new Blob([text],{type}));
+  a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+}
+$("#dl").onclick=()=>downloadBlob(outText,outName,"application/xml;charset=utf-8");
+$("#tsv").onclick=()=>{
+  const table=$("#list table");
+  if(!table)return;
+  const quote=v=>/[\t\r\n"]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v;
+  const lines=Array.from(table.rows,row=>Array.from(row.cells,cell=>quote(cell.textContent.trim())).join("\t"));
+  const name="list_"+outName.replace(/^residual_/,"").replace(/\.(dat|xml)$/i,"") + ".tsv";
+  downloadBlob("\uFEFF"+lines.join("\r\n"),name,"text/tab-separated-values;charset=utf-8");
+};
+</script>
+</body>
+</html>

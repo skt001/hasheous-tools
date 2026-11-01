@@ -1,0 +1,13 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+
+# Generated lookup data
+/output/
+
+# OS metadata
+.DS_Store
+Thumbs.db
+desktop.ini
