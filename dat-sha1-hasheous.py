@@ -101,7 +101,12 @@ def post_rpc(
         payload["params"] = params
 
     def once() -> httpx.Response:
-        return client.post(endpoint, json=payload, headers=headers)
+        response = client.post(endpoint, json=payload, headers=headers)
+        # Keep the session id (returned by initialize) for subsequent requests.
+        session_id = response.headers.get("mcp-session-id")
+        if session_id:
+            headers["Mcp-Session-Id"] = session_id
+        return response
 
     try:
         response = once()
@@ -196,6 +201,11 @@ def repair_jsonl_tail(path: Path) -> None:
         except json.JSONDecodeError:
             lines.pop()
             changed = True
+    # A surviving last line may lack its trailing newline (crash mid-write);
+    # without one the next append would glue onto it and corrupt both lines.
+    if lines and not lines[-1].endswith("\n"):
+        lines[-1] += "\n"
+        changed = True
     if changed:
         path.write_text("".join(lines), encoding="utf-8")
 
@@ -242,11 +252,10 @@ def extract_search_data(result: dict[str, Any]) -> dict[str, Any]:
             if item.get("type") == "text" and isinstance(item.get("text"), str):
                 try:
                     parsed = json.loads(item["text"])
-                except json.JSONDecodeError as exc:
-                    raise JobAbort(f"content text is not JSON: {item['text'][:500]}") from exc
+                except json.JSONDecodeError:
+                    continue
                 if isinstance(parsed, dict):
                     return parsed
-                raise JobAbort("content text JSON is not an object")
 
     raise JobAbort("neither structuredContent nor content text available")
 
@@ -261,7 +270,7 @@ def classify_and_games(
     consistency_ok = True
     if "count" in search_data:
         count = search_data["count"]
-        if not isinstance(count, int) or count != len(games):
+        if isinstance(count, bool) or not isinstance(count, int) or count != len(games):
             consistency_ok = False
             eprint(f"count/games length mismatch: count={count!r} len(games)={len(games)}")
 

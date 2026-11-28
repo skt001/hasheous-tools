@@ -152,7 +152,7 @@ $("#dl").onclick=()=>downloadBlob(outText,outName,"application/xml;charset=utf-8
 $("#tsv").onclick=()=>{
   const table=$("#list table");
   if(!table)return;
-  const quote=v=>/[\t\r\n"]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v;
+  const quote=v=>{if(/^[=+\-@]/.test(v))v="'"+v;return /[\t\r\n"]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v;};
   const lines=Array.from(table.rows,row=>Array.from(row.cells,cell=>quote(cell.textContent.trim())).join("\t"));
   const name="list_"+outName.replace(/^residual_/,"").replace(/\.(dat|xml)$/i,"") + ".tsv";
   downloadBlob("\uFEFF"+lines.join("\r\n"),name,"text/tab-separated-values;charset=utf-8");
