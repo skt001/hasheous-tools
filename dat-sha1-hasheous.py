@@ -90,13 +90,15 @@ def post_rpc(
     client: httpx.Client,
     endpoint: str,
     method: str,
-    request_id: int,
+    request_id: int | None,
     params: dict[str, Any] | None,
     headers: dict[str, str],
     *,
     sha1_for_log: str | None = None,
 ) -> dict[str, Any] | None:
-    payload: dict[str, Any] = {"jsonrpc": "2.0", "method": method, "id": request_id}
+    payload: dict[str, Any] = {"jsonrpc": "2.0", "method": method}
+    if request_id is not None:
+        payload["id"] = request_id
     if params is not None:
         payload["params"] = params
 
@@ -472,6 +474,8 @@ def main() -> int:
         if not isinstance(init_msg.get("result"), dict):
             eprint("initialize: result is not an object")
             return 1
+
+        post_rpc(client, args.endpoint, "notifications/initialized", None, None, headers)
 
         tools_msg = post_rpc(client, args.endpoint, "tools/list", 2, {}, headers)
         if not isinstance(tools_msg, dict) or "error" in tools_msg:

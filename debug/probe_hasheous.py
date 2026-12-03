@@ -38,7 +38,11 @@ def rpc(client: httpx.Client, endpoint: str, method: str, request_id: int | None
         payload["id"] = request_id
     if params is not None:
         payload["params"] = params
-    response = client.post(endpoint, json=payload, headers=headers or {})
+    request_headers = headers if headers is not None else {}
+    response = client.post(endpoint, json=payload, headers=request_headers)
+    session_id = response.headers.get("mcp-session-id")
+    if session_id:
+        request_headers["Mcp-Session-Id"] = session_id
     response.raise_for_status()
     if not response.content:
         return None  # notification responses may be empty
@@ -150,9 +154,7 @@ def main() -> int:
             "clientInfo": {"name": "hasheous-sha1-probe", "version": "0.1.0"},
         }, headers)
         init_result = rpc_result(init_msg, "initialize")
-        # Hasheous documents a public HTTP MCP endpoint. The probe deliberately starts
-        # with the common stateless JSON-RPC flow; if the deployment requires session
-        # headers, the resulting HTTP error will be shown rather than silently guessed.
+        rpc(client, args.endpoint, "notifications/initialized", None, headers=headers)
 
         tools_msg = rpc(client, args.endpoint, "tools/list", 2, {}, headers)
         tools_result = rpc_result(tools_msg, "tools/list")
